@@ -1,0 +1,12 @@
+[package]
+name = "anystash"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+license = "MIT OR Apache-2.0"
+description = "A modern, zero-dependency, zero-unsafe heterogeneous type map. Successor niche of the unmaintained `typemap` crate."
+keywords = ["typemap", "anymap", "any", "extensions", "container"]
+categories = ["data-structures"]
+repository = "https://github.com/yourname/anystash"
+
+[dependencies]
