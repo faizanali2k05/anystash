@@ -1,12 +1,27 @@
 [package]
 name = "anystash"
 version = "0.1.0"
-edition = "2021"
-rust-version = "1.75"
-license = "MIT OR Apache-2.0"
 description = "A modern, zero-dependency, zero-unsafe heterogeneous type map. Successor niche of the unmaintained `typemap` crate."
+readme = "README.md"
+documentation = "https://docs.rs/anystash"
 keywords = ["typemap", "anymap", "any", "extensions", "container"]
-categories = ["data-structures"]
-repository = "https://github.com/yourname/anystash"
+categories = ["data-structures", "rust-patterns"]
+
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+# Files that are useful in the git repo but only bloat the published .crate.
+exclude = [".github/", "*.png"]
 
 [dependencies]
+
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]

@@ -1,0 +1,15 @@
+# Build artifacts
+/target/
+**/*.rs.bk
+
+# Cargo.lock is committed for binaries, ignored for libraries. This workspace
+# publishes libraries only, but keeping the lock file makes CI runs reproducible.
+# (Remove the line below if you prefer the library convention.)
+# Cargo.lock
+
+# Editors / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
