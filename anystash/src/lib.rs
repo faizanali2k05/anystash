@@ -514,7 +514,7 @@ macro_rules! define_stash {
 
             // Only this module constructs the map, ensuring that each key is
             // the TypeId of its boxed concrete value.
-            fn value_mut<T: Any $(+ $extra)*>(boxed: &mut (dyn AsAny $(+ $extra)*)) -> &mut T {
+            fn value_mut<T: Any $(+ $extra)*>(boxed: &mut dyn AsAny) -> &mut T {
                 boxed.as_any_mut().downcast_mut::<T>().expect("type map invariant")
             }
 
@@ -703,7 +703,9 @@ define_stash!(
     /// stash.insert(5u32);
     /// assert_eq!(stash.get::<u32>(), Some(&5));
     /// ```
-    SyncStash + Send + Sync
+    SyncStash
+        + Send
+        + Sync
 );
 
 #[cfg(test)]
