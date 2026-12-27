@@ -9,12 +9,11 @@ A modern, zero-dependency, zero-`unsafe` **heterogeneous type map** for Rust.
 
 Store at most one value of each type; retrieve it by type. This is the building
 block behind HTTP request extensions, plugin registries, dependency-injection
-containers and per-entity data — a niche long served by the unmaintained
-[`typemap`] crate, which `anystash` replaces.
+containers and per-entity data — an alternative to the [`typemap`] crate without requiring a key trait.
 
 ```toml
 [dependencies]
-anystash = "0.1"
+anystash = "0.1.1"
 ```
 
 ## Example
@@ -43,7 +42,7 @@ Both types expose an identical API and differ only in the bound on stored values
 | Type        | Value bound             | Map is `Send + Sync` | Use when                                  |
 |-------------|-------------------------|----------------------|-------------------------------------------|
 | `Stash`     | `'static`               | no                   | Single-threaded; values may be `!Send`    |
-| `SyncStash` | `'static + Send + Sync` | yes                  | Shared across threads behind `Arc`/a lock |
+| `SyncStash` | `'static + Send + Sync` | yes                  | Shared across threads, using a lock for shared mutation |
 
 Prefer `Stash` unless the map must cross a thread boundary — it accepts strictly
 more types, including `Rc` and `RefCell`.
@@ -56,10 +55,59 @@ more types, including `Rc` and `RefCell`.
 | `insert(value)`              | Store a value, returning any previous one          |
 | `get::<T>` / `get_mut::<T>`  | Borrow the stored value of type `T`                |
 | `get_or_default::<T>`        | Borrow, inserting `T::default()` if absent         |
+| `get_or_insert(value)`       | Borrow, inserting the supplied value if absent    |
+| `try_insert(value)`          | Insert only if absent; return the incoming value on conflict |
+| `get_or_try_insert_with(f)`  | Lazily initialize with a fallible closure          |
 | `get_or_insert_with(f)`      | Borrow, inserting `f()` if absent                  |
 | `remove::<T>`                | Take the value of type `T` back out                |
 | `contains::<T>`              | Test whether a value of type `T` is present        |
 | `len` / `is_empty` / `clear` | Inspect or empty the map                           |
+| `append(&mut other)`         | Move values from another stash; incoming types win |
+| `type_ids()`                 | Iterate over stored `TypeId`s in arbitrary order   |
+| `capacity` / `reserve` / `try_reserve` / `shrink_to_fit` | Manage map bucket allocation |
+
+## Fallible and non-overwriting initialization
+
+```rust
+use anystash::Stash;
+
+let mut stash = Stash::new();
+let value = stash.get_or_try_insert_with(|| Ok::<_, &str>(42u32)).unwrap();
+assert_eq!(*value, 42);
+
+// An existing value is never replaced by try_insert.
+assert_eq!(stash.try_insert(99u32), Err(99));
+assert_eq!(stash.get::<u32>(), Some(&42));
+
+// An error leaves the type absent and allows a later retry.
+assert_eq!(
+    stash.get_or_try_insert_with(|| Err::<String, _>("not ready")),
+    Err("not ready"),
+);
+assert!(!stash.contains::<String>());
+```
+
+## Merging and inspecting maps
+
+```rust
+use anystash::Stash;
+use std::any::TypeId;
+
+let mut base = Stash::new();
+base.insert(1u32);
+let mut overrides = Stash::new();
+overrides.insert(2u32);
+overrides.insert("enabled");
+
+base.append(&mut overrides);
+assert_eq!(base.get::<u32>(), Some(&2));
+assert!(overrides.is_empty());
+assert!(base.type_ids().any(|id| id == TypeId::of::<&str>()));
+```
+
+Incoming values replace any existing value of the same type; the source is
+emptied while retaining its allocation. Type IDs are for runtime inspection,
+not serialization or cross-version persistence.
 
 ## The newtype pattern
 
@@ -87,14 +135,30 @@ assert_eq!(stash.len(), 2); // two `String`s coexist
   `'static` type works, including types from other crates.
 - **Documented.** Every public method carries a compiling example.
 
+## Performance
+
+Lazy initialization uses one hash-map entry lookup instead of a second lookup.
+Replacing an existing type reuses its box. New non-zero-sized values still
+allocate a box; the capacity methods manage hash-map buckets, not value boxes.
+There is no promise of a particular lookup speed or iteration order.
+
+The included benchmark reports per-operation timings for lookups, replacement,
+and lazy initialization. Run it on your own machine:
+
+```sh
+cargo bench -p anystash --bench operations --locked
+```
+
 ## Examples
 
 ```sh
-cargo run --example request_extensions
+cargo run -p anystash --example request_extensions
 ```
 
 Shows middleware layers attaching typed data to a request without knowing about
 one another.
+
+See [CHANGELOG.md](CHANGELOG.md) for release history.
 
 ## Minimum supported Rust version
 

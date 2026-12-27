@@ -1,7 +1,7 @@
 [package]
 name = "anystash"
-version = "0.1.0"
-description = "A modern, zero-dependency, zero-unsafe heterogeneous type map. Successor niche of the unmaintained `typemap` crate."
+version = "0.1.1"
+description = "A zero-dependency, safe heterogeneous type map with typed access, lazy initialization and a Send + Sync variant."
 readme = "README.md"
 documentation = "https://docs.rs/anystash"
 keywords = ["typemap", "anymap", "any", "extensions", "container"]
@@ -16,6 +16,10 @@ homepage.workspace = true
 
 # Files that are useful in the git repo but only bloat the published .crate.
 exclude = [".github/", "*.png"]
+
+[[bench]]
+name = "operations"
+harness = false
 
 [dependencies]
 

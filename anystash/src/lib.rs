@@ -64,6 +64,13 @@
 //! assert_eq!(shared.lock().unwrap().get::<u32>(), Some(&43));
 //! ```
 //!
+//! # Fallible initialization and merge semantics
+//!
+//! Both maps support non-overwriting insertion via `try_insert`, fallible lazy
+//! initialization via `get_or_try_insert_with`, and merging via `append`.
+//! Merging moves values from another map, with incoming values winning on type
+//! collisions. The source map is emptied and retains its capacity.
+//!
 //! # The newtype pattern
 //!
 //! Because lookup is keyed by type, storing two logically different values that
@@ -87,10 +94,10 @@
 //! # Performance
 //!
 //! Values are boxed and stored in a [`HashMap`] keyed by [`TypeId`]. Lookups are
-//! a hash of a 128-bit id plus a pointer dereference; there is no per-lookup type
-//! comparison beyond that. Insert and remove move the value into and out of a
-//! [`Box`], so prefer storing small handles over large structs when a value is
-//! inserted on a hot path.
+//! a hash of an opaque type identifier plus a checked downcast and pointer
+//! dereference. New types allocate a box (unless zero-sized); replacing an
+//! existing value reuses its box. Lazy initialization uses a single map entry
+//! lookup. Prefer small handles for large values on a hot path.
 //!
 //! # Design notes
 //!
@@ -115,7 +122,7 @@
 #![forbid(unsafe_code)]
 
 use std::any::{Any, TypeId};
-use std::collections::HashMap;
+use std::collections::{hash_map::Entry, HashMap, TryReserveError};
 use std::fmt;
 
 /// Generates a stash type. `$extra` carries any auto-trait bounds that stored
@@ -189,9 +196,15 @@ macro_rules! define_stash {
                 "```",
             )]
             pub fn insert<T: Any $(+ $extra)*>(&mut self, value: T) -> Option<T> {
-                self.map
-                    .insert(TypeId::of::<T>(), Box::new(value))
-                    .and_then(|b| b.into_any().downcast().ok().map(|b| *b))
+                match self.map.entry(TypeId::of::<T>()) {
+                    Entry::Occupied(mut entry) => {
+                        Some(std::mem::replace(Self::value_mut(&mut **entry.get_mut()), value))
+                    }
+                    Entry::Vacant(entry) => {
+                        entry.insert(Box::new(value));
+                        None
+                    }
+                }
             }
 
             /// Returns a reference to the stored value of type `T`, or `None` if
@@ -284,11 +297,225 @@ macro_rules! define_stash {
                 &mut self,
                 f: impl FnOnce() -> T,
             ) -> &mut T {
-                self.map
+                let boxed = self.map
                     .entry(TypeId::of::<T>())
                     .or_insert_with(|| Box::new(f()));
-                // The entry above guarantees presence and correct type.
-                self.get_mut::<T>().expect("value just ensured")
+                Self::value_mut(&mut **boxed)
+            }
+
+            /// Returns a mutable reference to the stored value, inserting `value` if absent.
+            /// If a value of this type is already present, the supplied value is dropped.
+            /// For expensive construction, prefer `get_or_insert_with`.
+            ///
+            /// # Examples
+            ///
+            #[doc = concat!(
+                "```\n",
+                "use anystash::", stringify!($name), ";\n",
+                "\n",
+                "let mut stash = ", stringify!($name), "::new();\n",
+                "assert_eq!(*stash.get_or_insert(7u32), 7);\n",
+                "assert_eq!(*stash.get_or_insert(9u32), 7);\n",
+                "```",
+            )]
+            pub fn get_or_insert<T: Any $(+ $extra)*>(&mut self, value: T) -> &mut T {
+                self.get_or_insert_with(|| value)
+            }
+
+            /// Inserts a value only if its type is not already present.
+            /// Returns a mutable reference to the inserted value on success.
+            ///
+            /// # Errors
+            ///
+            /// If the type already exists, returns the supplied value unchanged in `Err`.
+            /// The existing stored value is not modified.
+            ///
+            /// # Examples
+            ///
+            #[doc = concat!(
+                "```\n",
+                "use anystash::", stringify!($name), ";\n",
+                "\n",
+                "let mut stash = ", stringify!($name), "::new();\n",
+                "assert_eq!(stash.try_insert(3u32), Ok(&mut 3));\n",
+                "assert_eq!(stash.try_insert(5u32), Err(5));\n",
+                "assert_eq!(stash.get::<u32>(), Some(&3));\n",
+                "```",
+            )]
+            pub fn try_insert<T: Any $(+ $extra)*>(&mut self, value: T) -> Result<&mut T, T> {
+                match self.map.entry(TypeId::of::<T>()) {
+                    Entry::Occupied(_) => Err(value),
+                    Entry::Vacant(entry) => {
+                        let boxed = entry.insert(Box::new(value));
+                        Ok(Self::value_mut(&mut **boxed))
+                    }
+                }
+            }
+
+            /// Returns a mutable reference to the stored value, or initializes it lazily
+            /// with a fallible closure if absent. An existing value skips the closure.
+            ///
+            /// # Errors
+            ///
+            /// If the initializer returns an error, propagates that error and leaves the
+            /// value absent. Other stored values are unaffected.
+            ///
+            /// # Examples
+            ///
+            #[doc = concat!(
+                "```\n",
+                "use anystash::", stringify!($name), ";\n",
+                "\n",
+                "let mut stash = ", stringify!($name), "::new();\n",
+                "let result = stash.get_or_try_insert_with(|| Err::<u32, _>(\"unavailable\"));\n",
+                "assert_eq!(result, Err(\"unavailable\"));\n",
+                "assert!(!stash.contains::<u32>());\n",
+                "let value = stash.get_or_try_insert_with(|| Ok::<_, &str>(42u32)).unwrap();\n",
+                "assert_eq!(*value, 42);\n",
+                "```",
+            )]
+            pub fn get_or_try_insert_with<T: Any $(+ $extra)*, E>(
+                &mut self,
+                f: impl FnOnce() -> Result<T, E>,
+            ) -> Result<&mut T, E> {
+                let boxed = match self.map.entry(TypeId::of::<T>()) {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(entry) => entry.insert(Box::new(f()?)),
+                };
+                Ok(Self::value_mut(&mut **boxed))
+            }
+
+            /// Moves all values from `other` into this stash, leaving `other` empty.
+            /// If both stashes contain a type, the incoming value replaces and drops the
+            /// old one. Values are moved as existing boxes, without reboxing.
+            /// The source's allocated capacity is retained.
+            ///
+            /// # Examples
+            ///
+            #[doc = concat!(
+                "```\n",
+                "use anystash::", stringify!($name), ";\n",
+                "\n",
+                "let mut target = ", stringify!($name), "::new();\n",
+                "target.insert(1u32);\n",
+                "let mut source = ", stringify!($name), "::new();\n",
+                "source.insert(2u32);\n",
+                "source.insert(\"hello\");\n",
+                "target.append(&mut source);\n",
+                "assert!(source.is_empty());\n",
+                "assert_eq!(target.get::<u32>(), Some(&2));\n",
+                "assert_eq!(target.get::<&str>(), Some(&\"hello\"));\n",
+                "```",
+            )]
+            pub fn append(&mut self, other: &mut Self) {
+                self.map.extend(other.map.drain());
+            }
+
+            /// Iterates over the type identifiers of stored values in arbitrary order.
+            /// Type identifiers are opaque and are not stable across Rust releases;
+            /// do not serialize them as persistent keys.
+            ///
+            /// # Examples
+            ///
+            #[doc = concat!(
+                "```\n",
+                "use anystash::", stringify!($name), ";\n",
+                "\n",
+                "let mut stash = ", stringify!($name), "::new();\n",
+                "stash.insert(42u32);\n",
+                "assert_eq!(stash.type_ids().len(), 1);\n",
+                "assert_eq!(stash.type_ids().next(), Some(std::any::TypeId::of::<u32>()));\n",
+                "```",
+            )]
+            pub fn type_ids(&self) -> impl ExactSizeIterator<Item = TypeId> + '_ {
+                self.map.keys().copied()
+            }
+
+            /// Returns the number of distinct types the underlying map can hold
+            /// without reallocating its buckets. Individual non-zero-sized values are
+            /// still boxed separately.
+            ///
+            /// # Examples
+            ///
+            #[doc = concat!(
+                "```\n",
+                "use anystash::", stringify!($name), ";\n",
+                "\n",
+                "let stash = ", stringify!($name), "::with_capacity(16);\n",
+                "assert!(stash.capacity() >= 16);\n",
+                "```",
+            )]
+            #[must_use]
+            pub fn capacity(&self) -> usize {
+                self.map.capacity()
+            }
+
+            /// Reserves capacity for at least `additional` extra distinct types.
+            ///
+            /// # Panics
+            ///
+            /// Panics if the requested capacity overflows.
+            ///
+            /// # Examples
+            ///
+            #[doc = concat!(
+                "```\n",
+                "use anystash::", stringify!($name), ";\n",
+                "\n",
+                "let mut stash = ", stringify!($name), "::new();\n",
+                "stash.reserve(10);\n",
+                "assert!(stash.capacity() >= 10);\n",
+                "```",
+            )]
+            pub fn reserve(&mut self, additional: usize) {
+                self.map.reserve(additional);
+            }
+
+            /// Attempts to reserve capacity for at least `additional` extra types.
+            ///
+            /// # Errors
+            ///
+            /// Returns a reservation error if the capacity overflows or if the allocator
+            /// reports a failure. Existing values are preserved.
+            ///
+            /// # Examples
+            ///
+            #[doc = concat!(
+                "```\n",
+                "use anystash::", stringify!($name), ";\n",
+                "\n",
+                "let mut stash = ", stringify!($name), "::new();\n",
+                "stash.try_reserve(10).unwrap();\n",
+                "assert!(stash.capacity() >= 10);\n",
+                "```",
+            )]
+            pub fn try_reserve(&mut self, additional: usize) -> Result<(), TryReserveError> {
+                self.map.try_reserve(additional)
+            }
+
+            /// Shrinks the map's bucket capacity as much as possible without removing
+            /// any stored values. This may retain some spare capacity.
+            ///
+            /// # Examples
+            ///
+            #[doc = concat!(
+                "```\n",
+                "use anystash::", stringify!($name), ";\n",
+                "\n",
+                "let mut stash = ", stringify!($name), "::with_capacity(128);\n",
+                "stash.insert(7u32);\n",
+                "stash.shrink_to_fit();\n",
+                "assert_eq!(stash.get::<u32>(), Some(&7));\n",
+                "```",
+            )]
+            pub fn shrink_to_fit(&mut self) {
+                self.map.shrink_to_fit();
+            }
+
+            // Only this module constructs the map, ensuring that each key is
+            // the TypeId of its boxed concrete value.
+            fn value_mut<T: Any $(+ $extra)*>(boxed: &mut dyn AsAny) -> &mut T {
+                boxed.as_any_mut().downcast_mut::<T>().expect("type map invariant")
             }
 
             /// Removes the value of type `T` and returns it, or `None` if no value
@@ -432,6 +659,12 @@ define_stash!(
     /// map itself is therefore neither `Send` nor `Sync`; use [`SyncStash`] when
     /// it must cross a thread boundary.
     ///
+    /// ```compile_fail
+    /// use anystash::Stash;
+    /// let stash = Stash::new();
+    /// std::thread::spawn(move || drop(stash));
+    /// ```
+    ///
     /// # Examples
     ///
     /// ```
@@ -452,6 +685,12 @@ define_stash!(
     /// safe to share behind an [`Arc`](std::sync::Arc) and a lock. Use [`Stash`]
     /// if you need to store `!Send` values.
     ///
+    /// ```compile_fail
+    /// use anystash::SyncStash;
+    /// let mut stash = SyncStash::new();
+    /// stash.insert(std::rc::Rc::new(42u32));
+    /// ```
+    ///
     /// # Examples
     ///
     /// ```
@@ -464,7 +703,9 @@ define_stash!(
     /// stash.insert(5u32);
     /// assert_eq!(stash.get::<u32>(), Some(&5));
     /// ```
-    SyncStash + Send + Sync
+    SyncStash
+        + Send
+        + Sync
 );
 
 #[cfg(test)]
