@@ -41,15 +41,19 @@ macro_rules! exercise_map {
                 assert_eq!(result, Err("failed"));
                 assert!(!stash.contains::<String>());
                 assert_eq!(stash.get::<u8>(), Some(&17));
-                let value = stash.get_or_try_insert_with(|| {
-                    calls += 1;
-                    Ok::<_, &str>(String::from("ready"))
-                }).unwrap();
+                let value = stash
+                    .get_or_try_insert_with(|| {
+                        calls += 1;
+                        Ok::<_, &str>(String::from("ready"))
+                    })
+                    .unwrap();
                 value.push('!');
-                let value = stash.get_or_try_insert_with(|| {
-                    calls += 1;
-                    Err::<String, _>("must not run")
-                }).unwrap();
+                let value = stash
+                    .get_or_try_insert_with(|| {
+                        calls += 1;
+                        Err::<String, _>("must not run")
+                    })
+                    .unwrap();
                 assert_eq!(value, "ready!");
                 assert_eq!(calls, 2);
                 assert_eq!(stash.len(), 2);
@@ -100,7 +104,9 @@ macro_rules! exercise_map {
                 stash.insert("hello");
                 stash.insert(());
                 let expected = HashSet::from([
-                    TypeId::of::<u32>(), TypeId::of::<&str>(), TypeId::of::<()>(),
+                    TypeId::of::<u32>(),
+                    TypeId::of::<&str>(),
+                    TypeId::of::<()>(),
                 ]);
                 assert_eq!(stash.type_ids().len(), 3);
                 assert_eq!(stash.type_ids().collect::<HashSet<_>>(), expected);
@@ -178,7 +184,9 @@ fn non_send_values_work_with_new_apis() {
     let value = Rc::new(String::from("local"));
     stash.try_insert(Rc::clone(&value)).unwrap();
     let mut other = Stash::new();
-    other.get_or_try_insert_with(|| Ok::<_, ()>(Rc::new(String::from("new")))).unwrap();
+    other
+        .get_or_try_insert_with(|| Ok::<_, ()>(Rc::new(String::from("new"))))
+        .unwrap();
     stash.append(&mut other);
     assert_eq!(stash.get::<Rc<String>>().unwrap().as_str(), "new");
     assert_eq!(Rc::strong_count(&value), 1);
