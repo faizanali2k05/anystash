@@ -7,7 +7,7 @@ ecosystem.
 
 | Crate | Description | Deps |
 |---|---|---|
-| [`anystash`](anystash/) | Modern heterogeneous type map — successor niche of the unmaintained `typemap` | none |
+| [`anystash`](anystash/) | Safe heterogeneous type map with typed access, fallible lazy initialization and a `Send + Sync` variant | none |
 
 [![crates.io](https://img.shields.io/crates/v/anystash.svg)](https://crates.io/crates/anystash)
 [![docs.rs](https://docs.rs/anystash/badge.svg)](https://docs.rs/anystash)
@@ -27,9 +27,10 @@ Sketched but not yet implemented; add each to `members` in the root
 ## Development
 
 ```sh
-cargo test --workspace      # unit, integration and doc tests
-cargo clippy --all-targets  # lints (workspace-wide config in Cargo.toml)
-cargo fmt --all             # formatting
+cargo test --workspace --locked                   # unit, integration and doc tests
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo fmt --all --check
+cargo bench -p anystash --bench operations --locked
 cargo doc --open            # render the docs locally
 ```
 
